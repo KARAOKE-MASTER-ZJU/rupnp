@@ -47,9 +47,9 @@ impl Service {
         Ok(Self {
             service_type: utils::parse_node_text(service_type)?,
             service_id: utils::parse_node_text(service_id)?,
-            scpd_endpoint: utils::parse_node_text(scpd_endpoint)?,
-            control_endpoint: utils::parse_node_text(control_endpoint)?,
-            event_sub_endpoint: utils::parse_node_text(event_sub_endpoint)?,
+            scpd_endpoint: parse_service_endpoint(scpd_endpoint)?,
+            control_endpoint: parse_service_endpoint(control_endpoint)?,
+            event_sub_endpoint: parse_service_endpoint(event_sub_endpoint)?,
         })
     }
 
@@ -348,6 +348,18 @@ async fn subscribe_stream(listener: TcpListener, co: Co<Result<HashMap<String, S
         let hashmap = yield_try!(co => propertyset_to_map(&input));
 
         co.yield_(Ok(hashmap)).await;
+    }
+}
+
+// 在 PathAndQuery 校验前补齐前导斜杠，兼容设备描述中的相对服务路径。
+fn parse_service_endpoint(node: Node<'_, '_>) -> Result<PathAndQuery> {
+    let path = node.text().unwrap_or_default();
+    if path.starts_with('/') {
+        path.parse().map_err(Error::invalid_response)
+    } else {
+        format!("/{}", path)
+            .parse()
+            .map_err(Error::invalid_response)
     }
 }
 
