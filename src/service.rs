@@ -12,7 +12,10 @@ use futures_core::stream::Stream;
 #[cfg(feature = "subscribe")]
 use genawaiter::sync::{Co, Gen};
 use http_body_util::Empty;
-use hyper_util::{client::legacy::Client, rt::TokioExecutor};
+use hyper_util::{
+    client::legacy::{connect::Connect, Client},
+    rt::TokioExecutor,
+};
 #[cfg(feature = "subscribe")]
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -114,6 +117,33 @@ impl Service {
         action: &str,
         payload: &str,
     ) -> Result<HashMap<String, String>> {
+        let response = Client::builder(TokioExecutor::new())
+            .build_http()
+            .request(self.action_request(url, action, payload))
+            .await?;
+        Self::action_response(action, response).await
+    }
+
+    /// Same as [`action`](Self::action), but opens the connection through `connector`,
+    /// e.g. to choose the network the request is sent on.
+    pub async fn action_with_connector<C>(
+        &self,
+        url: &Uri,
+        action: &str,
+        payload: &str,
+        connector: C,
+    ) -> Result<HashMap<String, String>>
+    where
+        C: Connect + Clone + Send + Sync + 'static,
+    {
+        let response = Client::builder(TokioExecutor::new())
+            .build(connector)
+            .request(self.action_request(url, action, payload))
+            .await?;
+        Self::action_response(action, response).await
+    }
+
+    fn action_request(&self, url: &Uri, action: &str, payload: &str) -> Request<String> {
         let body = format!(
             r#"
             <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"
@@ -131,19 +161,18 @@ impl Service {
 
         let soap_action = format!("\"{}#{}\"", &self.service_type, action);
 
-        let request = Request::post(self.control_url(url))
+        Request::post(self.control_url(url))
             .header("CONTENT-TYPE", "text/xml; charset=\"utf-8\"")
             .header("SOAPAction", soap_action)
             .body(body)
-            .expect("infallible");
-        let doc = Client::builder(TokioExecutor::new())
-            .build_http()
-            .request(request)
-            .await?
-            .err_if_not_200()?
-            .into_body()
-            .bytes()
-            .await?;
+            .expect("infallible")
+    }
+
+    async fn action_response(
+        action: &str,
+        response: hyper::Response<hyper::body::Incoming>,
+    ) -> Result<HashMap<String, String>> {
+        let doc = response.err_if_not_200()?.into_body().bytes().await?;
         let doc = std::str::from_utf8(&doc)?;
 
         let document = Document::parse(doc)?;

@@ -6,7 +6,10 @@ use crate::{
 use bytes::Bytes;
 use http::Uri;
 use http_body_util::Empty;
-use hyper_util::rt::TokioExecutor;
+use hyper_util::{
+    client::legacy::{connect::Connect, Client},
+    rt::TokioExecutor,
+};
 use roxmltree::{Document, Node};
 use ssdp_client::URN;
 use std::collections::HashMap;
@@ -36,18 +39,36 @@ impl Device {
     /// Creates a UPnP device from the given url, defining extra device properties
     /// to be accessed with `get_extra_property`.
     pub async fn from_url_and_properties(url: Uri, extra_keys: &[&str]) -> Result<Self> {
-        let body = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
+        let response = Client::builder(TokioExecutor::new())
             .build_http::<Empty<Bytes>>()
             .get(url.clone())
-            .await?
-            .err_if_not_200()?
-            .into_body()
-            .bytes()
             .await?;
+        Self::from_response(url, response, extra_keys).await
+    }
 
-        // .into_body()
-        // .text()
-        // .await?;
+    /// Same as [`from_url_and_properties`](Self::from_url_and_properties), but opens the
+    /// connection through `connector`, e.g. to choose the network the request is sent on.
+    pub async fn from_url_with_connector<C>(
+        url: Uri,
+        extra_keys: &[&str],
+        connector: C,
+    ) -> Result<Self>
+    where
+        C: Connect + Clone + Send + Sync + 'static,
+    {
+        let response = Client::builder(TokioExecutor::new())
+            .build::<_, Empty<Bytes>>(connector)
+            .get(url.clone())
+            .await?;
+        Self::from_response(url, response, extra_keys).await
+    }
+
+    async fn from_response(
+        url: Uri,
+        response: hyper::Response<hyper::body::Incoming>,
+        extra_keys: &[&str],
+    ) -> Result<Self> {
+        let body = response.err_if_not_200()?.into_body().bytes().await?;
         let body = std::str::from_utf8(&body)?;
 
         let document = Document::parse(body)?;
